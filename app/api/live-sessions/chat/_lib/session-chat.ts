@@ -149,7 +149,7 @@ export async function getChatContext(
   };
 }
 
-function participantDisplayName(email: string | null, metadata: Record<string, unknown> | undefined) {
+export function participantDisplayName(email: string | null, metadata: Record<string, unknown> | undefined) {
   for (const value of [metadata?.full_name, metadata?.name, metadata?.display_name]) {
     if (typeof value === 'string' && value.trim()) return value.trim();
   }
@@ -177,36 +177,38 @@ export async function senderDirectory(admin: AdminClient, userIds: string[]) {
   return new Map(entries);
 }
 
+type ChatSender = { id: string; name: string; avatarUrl: string | null };
+
+export async function serializeMessage(admin: AdminClient, row: MessageRow, sender: ChatSender) {
+  let audioUrl: string | null = null;
+  if (row.audio_path) {
+    const { data, error } = await admin.storage
+      .from(CHAT_VOICE_BUCKET)
+      .createSignedUrl(row.audio_path, CHAT_SIGNED_URL_TTL_SECONDS);
+    if (error) console.error('[session-chat] signed URL failed:', error);
+    audioUrl = data?.signedUrl ?? null;
+  }
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    campaignId: row.campaign_id,
+    clientMessageId: row.client_message_id,
+    type: row.message_type,
+    text: row.text_body,
+    audioUrl,
+    durationMs: row.audio_duration_ms,
+    createdAt: row.created_at,
+    sender,
+  };
+}
+
 export async function serializeMessages(admin: AdminClient, rows: MessageRow[]) {
   const directory = await senderDirectory(admin, rows.map((row) => row.sender_user_id));
-  return Promise.all(
-    rows.map(async (row) => {
-      let audioUrl: string | null = null;
-      if (row.audio_path) {
-        const { data, error } = await admin.storage
-          .from(CHAT_VOICE_BUCKET)
-          .createSignedUrl(row.audio_path, CHAT_SIGNED_URL_TTL_SECONDS);
-        if (error) console.error('[session-chat] signed URL failed:', error);
-        audioUrl = data?.signedUrl ?? null;
-      }
-      return {
-        id: row.id,
-        sessionId: row.session_id,
-        campaignId: row.campaign_id,
-        clientMessageId: row.client_message_id,
-        type: row.message_type,
-        text: row.text_body,
-        audioUrl,
-        durationMs: row.audio_duration_ms,
-        createdAt: row.created_at,
-        sender: directory.get(row.sender_user_id) ?? {
-          id: row.sender_user_id,
-          name: 'Teammate',
-          avatarUrl: null,
-        },
-      };
-    })
-  );
+  return Promise.all(rows.map((row) => serializeMessage(admin, row, directory.get(row.sender_user_id) ?? {
+    id: row.sender_user_id,
+    name: 'Teammate',
+    avatarUrl: null,
+  })));
 }
 
 export function encodeCursor(row: Pick<MessageRow, 'id' | 'created_at'>): string {
